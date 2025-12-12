@@ -20,8 +20,7 @@ def get_app_config() -> AppConfig:
 @lru_cache()
 def get_vad_engine() -> VadEngine:
     """Get VAD engine instance (cached singleton)."""
-    cfg = get_app_config()
-    return VadEngine(sample_rate_hz=cfg.sample_rate_hz)
+    return VadEngine()
 
 
 @lru_cache()
@@ -39,6 +38,7 @@ def get_session_manager() -> SessionManager:
         frame_ms=cfg.frame_ms,
         decision_audio_seconds=cfg.decision_audio_seconds,
         max_buffer_seconds=cfg.max_buffer_seconds,
+        max_wait_seconds=cfg.max_wait_seconds,
     )
     vad = get_vad_engine()
     clf = get_classifier()

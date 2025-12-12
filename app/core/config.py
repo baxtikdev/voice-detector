@@ -13,4 +13,5 @@ class AppConfig:
     frame_ms: int = 20
     decision_audio_seconds: float = 1.0
     max_buffer_seconds: float = 2.0
+    max_wait_seconds: float = 2.0  # Max time to wait before forcing decision
 
