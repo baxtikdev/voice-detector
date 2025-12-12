@@ -1,0 +1,27 @@
+version: "3.8"
+
+services:
+  voice-detector:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: voice-detector
+    ports:
+      - "8000:8000"
+    volumes:
+      # Mount torch cache to persist models between container restarts
+      - torch-cache:/opt/torch
+    environment:
+      - TORCH_HOME=/opt/torch
+      - PYTHONUNBUFFERED=1
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+volumes:
+  torch-cache:
+    driver: local
