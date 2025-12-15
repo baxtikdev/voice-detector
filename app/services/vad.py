@@ -47,6 +47,8 @@ class VadEngine:
 
         # Per-call state tracking for model reset
         self._call_states: Dict[str, bool] = {}
+        # Per-call audio buffer for accumulating small chunks
+        self._call_buffers: Dict[str, np.ndarray] = {}
 
         logger.info("Loading Silero VAD model from torch.hub...")
         self.model, utils = torch.hub.load(
@@ -73,15 +75,17 @@ class VadEngine:
         """Reset VAD model state for a new call."""
         self.model.reset_states()
         self._call_states[call_id] = True
+        self._call_buffers[call_id] = np.zeros((0,), dtype=np.int16)
         logger.debug("VAD state reset for call_id=%s", call_id)
 
     def remove_call(self, call_id: str) -> None:
         """Remove call from tracking."""
         self._call_states.pop(call_id, None)
+        self._call_buffers.pop(call_id, None)
         logger.debug("VAD call removed: call_id=%s", call_id)
 
     def speech_probability(
-        self, pcm16: np.ndarray, source_sample_rate: int = 16000
+        self, pcm16: np.ndarray, source_sample_rate: int = 16000, call_id: str = ""
     ) -> float:
         """
         Calculate speech probability for audio chunk.
@@ -89,6 +93,7 @@ class VadEngine:
         Args:
             pcm16: int16 mono PCM audio
             source_sample_rate: Sample rate of input audio
+            call_id: Call ID for per-call buffering
 
         Returns:
             Speech probability in range [0.0, 1.0]
@@ -102,7 +107,25 @@ class VadEngine:
             if pcm16.size == 0:
                 return 0.0
 
-        # Check minimum chunk size requirement
+        # Use per-call buffer to accumulate small chunks
+        if call_id and call_id in self._call_buffers:
+            # Append new audio to buffer
+            self._call_buffers[call_id] = np.concatenate([
+                self._call_buffers[call_id], pcm16
+            ])
+            pcm16 = self._call_buffers[call_id]
+
+            # If still not enough, wait for more
+            if pcm16.size < self.required_chunk_samples:
+                logger.debug(
+                    "VAD buffering: call_id=%s, buffer=%d/%d",
+                    call_id,
+                    pcm16.size,
+                    self.required_chunk_samples,
+                )
+                return 0.0
+
+        # Check minimum chunk size requirement (for calls without buffer)
         if pcm16.size < self.required_chunk_samples:
             logger.debug(
                 "Chunk too short for VAD: %d samples (required=%d), returning 0.0",
@@ -112,44 +135,42 @@ class VadEngine:
             return 0.0
 
         try:
-            # If chunk is larger than required, split into multiple chunks
-            if pcm16.size > self.required_chunk_samples:
-                num_chunks = pcm16.size // self.required_chunk_samples
-                probabilities = []
+            # Process as many complete chunks as possible
+            num_chunks = pcm16.size // self.required_chunk_samples
+            probabilities = []
 
-                for i in range(num_chunks):
-                    start_idx = i * self.required_chunk_samples
-                    end_idx = start_idx + self.required_chunk_samples
-                    chunk = pcm16[start_idx:end_idx]
+            for i in range(num_chunks):
+                start_idx = i * self.required_chunk_samples
+                end_idx = start_idx + self.required_chunk_samples
+                chunk = pcm16[start_idx:end_idx]
 
-                    # Process each chunk
-                    x = torch.from_numpy(chunk.astype(np.float32) / 32768.0)
-                    if x.dim() == 1:
-                        x = x.unsqueeze(0)
+                # Process each chunk
+                x = torch.from_numpy(chunk.astype(np.float32) / 32768.0)
+                if x.dim() == 1:
+                    x = x.unsqueeze(0)
 
-                    with torch.no_grad():
-                        prob = self.model(x, self.sample_rate_hz).item()
-                        probabilities.append(prob)
+                with torch.no_grad():
+                    prob = self.model(x, self.sample_rate_hz).item()
+                    probabilities.append(prob)
 
-                # Return max probability (more sensitive to speech detection)
-                max_prob = max(probabilities) if probabilities else 0.0
+            # Keep remaining samples in buffer for next call
+            remaining_start = num_chunks * self.required_chunk_samples
+            if call_id and call_id in self._call_buffers:
+                self._call_buffers[call_id] = pcm16[remaining_start:].copy()
+
+            # Return max probability (more sensitive to speech detection)
+            max_prob = max(probabilities) if probabilities else 0.0
+
+            if num_chunks > 1:
                 logger.debug(
-                    "VAD chunk split: %d samples -> %d chunks, max_prob=%.3f",
-                    pcm16.size,
+                    "VAD processed: call_id=%s, chunks=%d, max_prob=%.3f",
+                    call_id,
                     num_chunks,
                     max_prob,
                 )
-                return float(max_prob)
 
-            # Exact size chunk - Silero expects float tensor in range [-1.0, 1.0]
-            x = torch.from_numpy(pcm16.astype(np.float32) / 32768.0)
-            if x.dim() == 1:
-                x = x.unsqueeze(0)
+            return float(max_prob)
 
-            with torch.no_grad():
-                prob = self.model(x, self.sample_rate_hz).item()
-
-            return float(prob)
         except Exception as e:
             logger.warning(
                 "VAD error (chunk_size=%d): %s, returning 0.0",

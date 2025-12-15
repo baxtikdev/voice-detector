@@ -171,6 +171,7 @@ class SessionManager:
         audio_for_model: Optional[np.ndarray] = None
         should_classify = False
         decision_reason = ""
+        vad_pattern_data = None
 
         async with state.lock:
             if state.decided:
@@ -180,18 +181,27 @@ class SessionManager:
             state.append_audio(chunk)
             state.total_samples += chunk.size
 
-            # VAD in threadpool
+            # VAD in threadpool (pass call_id for per-call buffering)
             speech_prob = await asyncio.to_thread(
-                self.vad.speech_probability, chunk, state.sample_rate_hz
+                self.vad.speech_probability, chunk, state.sample_rate_hz, state.call_id
             )
 
+            # Track VAD probability history for pattern analysis
+            if speech_prob > 0:  # Only track when VAD actually processed
+                state.vad_probs.append(speech_prob)
+                # Detect silence gaps (speech -> silence transition)
+                if len(state.vad_probs) >= 2:
+                    if state.vad_probs[-2] >= 0.5 and speech_prob < 0.3:
+                        state.silence_gaps += 1
+
             logger.debug(
-                "VAD: callId=%s, prob=%.2f, speech=%d/%d, elapsed=%.2fs",
+                "VAD: callId=%s, prob=%.2f, speech=%d/%d, elapsed=%.2fs, gaps=%d",
                 state.call_id,
                 speech_prob,
                 state.speech_samples,
                 state.decision_samples,
                 state.elapsed_seconds(),
+                state.silence_gaps,
             )
 
             # Count speech
@@ -203,6 +213,11 @@ class SessionManager:
                 state.decided = True
                 audio_for_model = state.get_audio()
                 should_classify = True
+                vad_pattern_data = {
+                    "probs": state.vad_probs.copy(),
+                    "silence_gaps": state.silence_gaps,
+                    "speech_ratio": state.speech_samples / max(state.total_samples, 1),
+                }
 
                 if state.speech_samples >= state.decision_samples:
                     decision_reason = "speech_threshold"
@@ -210,18 +225,20 @@ class SessionManager:
                     decision_reason = "timeout"
 
                 logger.info(
-                    "Decision: callId=%s, reason=%s, speech=%d, buffer=%d, elapsed=%.2fs",
+                    "Decision: callId=%s, reason=%s, speech=%d, buffer=%d, elapsed=%.2fs, gaps=%d",
                     state.call_id,
                     decision_reason,
                     state.speech_samples,
                     audio_for_model.size,
                     state.elapsed_seconds(),
+                    state.silence_gaps,
                 )
 
         # Classify outside lock
         if should_classify and audio_for_model is not None:
-            label, confidence = await self.clf.classify_async(
-                audio_for_model, state.sample_rate_hz
+            # Use VAD pattern for smarter classification
+            label, confidence = self._classify_with_vad_pattern(
+                audio_for_model, state.sample_rate_hz, vad_pattern_data
             )
 
             result = {
@@ -237,6 +254,81 @@ class SessionManager:
                 label,
                 confidence,
             )
+
+    def _classify_with_vad_pattern(
+        self,
+        audio: np.ndarray,
+        sample_rate: int,
+        vad_data: Optional[dict],
+    ) -> tuple:
+        """
+        Classify using VAD pattern analysis.
+
+        Voicemail characteristics:
+        - Continuous speech with few/no gaps
+        - High consistent VAD probability
+        - Robotic, pre-recorded feel
+
+        Human characteristics:
+        - Natural pauses/gaps in speech
+        - Variable VAD probability
+        - Thinking pauses, hesitations
+        """
+        if not vad_data or not vad_data["probs"]:
+            # Fallback to classifier
+            return self.clf.classify(audio, sample_rate)
+
+        probs = np.array(vad_data["probs"])
+        silence_gaps = vad_data["silence_gaps"]
+        speech_ratio = vad_data["speech_ratio"]
+
+        # Calculate VAD statistics
+        if len(probs) < 3:
+            return self.clf.classify(audio, sample_rate)
+
+        mean_prob = np.mean(probs)
+        std_prob = np.std(probs)
+        high_prob_ratio = np.sum(probs >= 0.7) / len(probs)
+
+        logger.debug(
+            "VAD pattern: mean=%.2f, std=%.2f, high_ratio=%.2f, gaps=%d, speech_ratio=%.2f",
+            mean_prob, std_prob, high_prob_ratio, silence_gaps, speech_ratio,
+        )
+
+        # Decision logic based on VAD patterns
+        score = 0.0  # Positive = human, negative = voicemail
+
+        # 1. Silence gaps indicate human (thinking, pauses)
+        if silence_gaps >= 2:
+            score += 0.3
+        elif silence_gaps == 1:
+            score += 0.1
+        else:
+            score -= 0.2  # No gaps = likely voicemail
+
+        # 2. VAD probability variation
+        if std_prob > 0.25:
+            score += 0.25  # High variation = human
+        elif std_prob < 0.1:
+            score -= 0.25  # Low variation = voicemail
+
+        # 3. Consistent high probability = voicemail (pre-recorded)
+        if high_prob_ratio > 0.8 and std_prob < 0.15:
+            score -= 0.3
+
+        # 4. Speech ratio
+        if speech_ratio > 0.9:
+            score -= 0.15  # Very high = likely voicemail
+        elif speech_ratio < 0.5:
+            score += 0.1  # Lower = human with pauses
+
+        # Convert score to label and confidence
+        if score > 0:
+            confidence = min(0.95, 0.6 + abs(score))
+            return "human", confidence
+        else:
+            confidence = min(0.95, 0.6 + abs(score))
+            return "voicemail", confidence
 
     async def close_connection(self, ws: WebSocket) -> None:
         """Clean up all calls for a connection."""

@@ -30,6 +30,10 @@ class CallState:
     decided: bool = False
     start_time: float = field(default_factory=time.time)
 
+    # VAD probability history for pattern analysis
+    vad_probs: list = field(default_factory=list)
+    silence_gaps: int = 0  # Number of silence gaps detected
+
     # Lock for thread safety
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
