@@ -1,0 +1,65 @@
+Voice Detector Training Commands
+
+  1. Dataset Generatsiya qilish
+
+  cd /Users/baxtikdev/Projects/CONNECTA/voice-detector
+
+  # Virtual environment aktivatsiya
+  source venv/bin/activate
+
+  # Human sample'larni generatsiya (2000 ta)
+  python scripts/generate_dataset.py \
+      --output-dir ./dataset \
+      --num-human 2000 \
+      --num-voicemail 300 \
+      --skip-voicemail  # Agar voicemail allaqachon bor bo'lsa
+
+  # Yoki to'liq dataset (human + voicemail)
+  python scripts/generate_dataset.py \
+      --output-dir ./dataset \
+      --num-human 2000 \
+      --num-voicemail 500
+
+  2. Model Training
+
+  # Asosiy training command
+  python scripts/train_model.py \
+      --data-dir ./dataset \
+      --output ./models/classifier.onnx \
+      --epochs 50 \
+      --batch-size 32 \
+      --lr 0.001
+
+  # MPS (Apple Silicon) bilan
+  python scripts/train_model.py \
+      --data-dir ./dataset \
+      --output ./models/classifier.onnx \
+      --epochs 50 \
+      --batch-size 32 \
+      --device mps
+
+  # CPU bilan (sekinroq)
+  python scripts/train_model.py \
+      --data-dir ./dataset \
+      --output ./models/classifier.onnx \
+      --epochs 100 \
+      --batch-size 16 \
+      --device cpu
+
+  3. Parametrlar
+
+  | Parametr     | Default                  | Tavsif                                            |
+  |--------------|--------------------------|---------------------------------------------------|
+  | --data-dir   | required                 | Dataset papkasi (train.json, val.json, test.json) |
+  | --output     | ./models/classifier.onnx | ONNX model saqlash joyi                           |
+  | --epochs     | 50                       | Training epochlar soni                            |
+  | --batch-size | 32                       | Batch hajmi                                       |
+  | --lr         | 0.001                    | Learning rate                                     |
+  | --device     | auto                     | cpu, cuda, mps, yoki auto                         |
+
+  4. Output fayllar
+
+  Training tugagandan keyin:
+  - models/classifier.onnx - ONNX format (production uchun)
+  - models/classifier.onnx.data - ONNX weights
+  - models/classifier.pt - PyTorch format (debugging uchun)

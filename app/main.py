@@ -9,7 +9,7 @@ from .api.routes import health, websocket
 
 # Configure logging
 logging.basicConfig(
-    level=logging.DEBUG,
+    level=logging.INFO,
     format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
     datefmt="%H:%M:%S",
     stream=sys.stdout,
@@ -17,7 +17,7 @@ logging.basicConfig(
 
 # Set our logger level
 logger = logging.getLogger("vm-detector")
-logger.setLevel(logging.DEBUG)
+logger.setLevel(logging.INFO)
 
 
 def create_app() -> FastAPI:

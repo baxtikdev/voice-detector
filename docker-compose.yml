@@ -14,6 +14,7 @@ services:
     environment:
       - TORCH_HOME=/opt/torch
       - PYTHONUNBUFFERED=1
+      - VM_CLASSIFIER_MODEL_PATH=/app/models/classifier.onnx
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]

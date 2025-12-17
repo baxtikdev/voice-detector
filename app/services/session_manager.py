@@ -12,12 +12,17 @@ from fastapi import WebSocket
 
 from ..models.session import CallState, SessionManagerConfig
 from .classifier import VoicemailClassifier
+from .early_detector import EarlyDetector
 from .vad import VadEngine
 
 logger = logging.getLogger("vm-detector")
 
 # Constants
 SAMPLE_RATE = 16000
+
+# Early detection settings
+EARLY_DETECTION_MIN_SAMPLES = 4800   # 300ms at 16kHz
+EARLY_DETECTION_MAX_SAMPLES = 12800  # 800ms - stop trying early detection after this
 
 
 class SessionManager:
@@ -28,10 +33,12 @@ class SessionManager:
         cfg: SessionManagerConfig,
         vad: VadEngine,
         clf: VoicemailClassifier,
+        early_detector: Optional[EarlyDetector] = None,
     ) -> None:
         self.cfg = cfg
         self.vad = vad
         self.clf = clf
+        self.early_detector = early_detector or EarlyDetector(cfg.sample_rate_hz)
 
         self._calls: Dict[str, CallState] = {}
         self._ws_calls: Dict[int, set[str]] = {}
@@ -172,6 +179,7 @@ class SessionManager:
         should_classify = False
         decision_reason = ""
         vad_pattern_data = None
+        early_result = None
 
         async with state.lock:
             if state.decided:
@@ -208,8 +216,48 @@ class SessionManager:
             if speech_prob >= 0.5:
                 state.speech_samples += chunk.size
 
+            # === EARLY DETECTION (Stage 1) - DISABLED ===
+            # Early detection o'chirilgan - faqat ONNX + VAD ishlatiladi
+            # Sabab: acoustic features yetarli emas voicemail aniqlash uchun
+            early_result = None
+            # if (EARLY_DETECTION_MIN_SAMPLES <= state.total_samples <= EARLY_DETECTION_MAX_SAMPLES
+            #     and self.early_detector is not None):
+            #
+            #     current_audio = state.get_audio()
+            #     early_result = await asyncio.to_thread(
+            #         self.early_detector.detect,
+            #         current_audio,
+            #         state.vad_probs.copy() if state.vad_probs else None
+            #     )
+            #
+            #     if early_result.label is not None:
+            #         # Early detection successful!
+            #         state.decided = True
+            #         decision_reason = f"early_detection:{early_result.reason}"
+            #
+            #         logger.info(
+            #             "Early detection: callId=%s, label=%s, confidence=%.3f, reason=%s",
+            #             state.call_id,
+            #             early_result.label,
+            #             early_result.confidence,
+            #             early_result.reason,
+            #         )
+
+            # === STANDARD DETECTION (Stage 2) ===
             # Decision? Use the new should_decide method
-            if state.should_decide():
+            should_decide_now = state.should_decide()
+            logger.debug(
+                "Decision check: callId=%s, should_decide=%s, decided=%s, "
+                "speech=%d/%d, elapsed=%.2fs, filled=%d",
+                state.call_id,
+                should_decide_now,
+                state.decided,
+                state.speech_samples,
+                state.decision_samples,
+                state.elapsed_seconds(),
+                state._filled,
+            )
+            if not state.decided and should_decide_now:
                 state.decided = True
                 audio_for_model = state.get_audio()
                 should_classify = True
@@ -234,7 +282,28 @@ class SessionManager:
                     state.silence_gaps,
                 )
 
-        # Classify outside lock
+        # === SEND RESULT ===
+        # Early detection result
+        if early_result is not None and early_result.label is not None:
+            result = {
+                "callId": state.call_id,
+                "label": early_result.label,
+                "confidence": round(early_result.confidence, 3),
+                "detection_type": "early",
+                "reason": early_result.reason,
+            }
+
+            await ws.send_json(result)
+            logger.info(
+                "Result (early): callId=%s, label=%s, confidence=%.3f, elapsed=%.3fs",
+                state.call_id,
+                early_result.label,
+                early_result.confidence,
+                state.elapsed_seconds(),
+            )
+            return
+
+        # Standard classification result
         if should_classify and audio_for_model is not None:
             # Use VAD pattern for smarter classification
             label, confidence = self._classify_with_vad_pattern(
@@ -245,11 +314,12 @@ class SessionManager:
                 "callId": state.call_id,
                 "label": label,
                 "confidence": round(confidence, 3),
+                "detection_type": "standard",
             }
 
             await ws.send_json(result)
             logger.info(
-                "Result: callId=%s, label=%s, confidence=%.3f",
+                "Result (standard): callId=%s, label=%s, confidence=%.3f",
                 state.call_id,
                 label,
                 confidence,
@@ -322,13 +392,56 @@ class SessionManager:
         elif speech_ratio < 0.5:
             score += 0.1  # Lower = human with pauses
 
-        # Convert score to label and confidence
-        if score > 0:
-            confidence = min(0.95, 0.6 + abs(score))
-            return "human", confidence
+        # Strong voicemail indicators (rule-based)
+        # 1. Continuous speech with no gaps = voicemail
+        if silence_gaps == 0 and speech_ratio > 0.8 and std_prob < 0.15:
+            logger.info("Voicemail detected: continuous speech, no gaps, low VAD variation")
+            return "voicemail", 0.90
+
+        # 2. Very high and consistent VAD = pre-recorded voicemail
+        if high_prob_ratio > 0.85 and std_prob < 0.12:
+            logger.info("Voicemail detected: high consistent VAD (pre-recorded)")
+            return "voicemail", 0.88
+
+        # 3. No speech detected but audio present = likely voicemail intro/silence
+        if speech_ratio < 0.3 and len(probs) > 10:
+            logger.info("Voicemail detected: very low speech ratio")
+            return "voicemail", 0.75
+
+        # Human indicators
+        # 1. Natural pauses indicate human
+        if silence_gaps >= 2:
+            logger.info("Human detected: multiple natural pauses")
+            return "human", 0.85
+
+        # 2. High VAD variation = natural human speech
+        if std_prob > 0.3:
+            logger.info("Human detected: high VAD variation (natural speech)")
+            return "human", 0.82
+
+        # Uncertain - use ONNX model
+        model_label, model_conf = self.clf.classify(audio, sample_rate)
+        logger.info(
+            "Classification: ONNX=%s (%.2f), VAD_score=%.2f, gaps=%d, speech_ratio=%.2f, std=%.2f",
+            model_label, model_conf, score, silence_gaps, speech_ratio, std_prob
+        )
+
+        # Apply score adjustment
+        if score > 0.2:
+            # Lean towards human
+            if model_label == "human":
+                return "human", min(0.90, model_conf + 0.1)
+            else:
+                return "human", 0.65
+        elif score < -0.2:
+            # Lean towards voicemail
+            if model_label == "voicemail":
+                return "voicemail", min(0.90, model_conf + 0.1)
+            else:
+                return "voicemail", 0.65
         else:
-            confidence = min(0.95, 0.6 + abs(score))
-            return "voicemail", confidence
+            # Trust the model
+            return model_label, model_conf
 
     async def close_connection(self, ws: WebSocket) -> None:
         """Clean up all calls for a connection."""

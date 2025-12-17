@@ -7,6 +7,7 @@ from functools import lru_cache
 from ..core.config import AppConfig
 from ..models.session import SessionManagerConfig
 from ..services.classifier import VoicemailClassifier
+from ..services.early_detector import EarlyDetector
 from ..services.session_manager import SessionManager
 from ..services.vad import VadEngine
 
@@ -30,6 +31,13 @@ def get_classifier() -> VoicemailClassifier:
 
 
 @lru_cache()
+def get_early_detector() -> EarlyDetector:
+    """Get early detector instance (cached singleton)."""
+    cfg = get_app_config()
+    return EarlyDetector(sample_rate=cfg.sample_rate_hz)
+
+
+@lru_cache()
 def get_session_manager() -> SessionManager:
     """Get session manager instance (cached singleton)."""
     cfg = get_app_config()
@@ -42,5 +50,6 @@ def get_session_manager() -> SessionManager:
     )
     vad = get_vad_engine()
     clf = get_classifier()
-    return SessionManager(cfg=session_cfg, vad=vad, clf=clf)
+    early = get_early_detector()
+    return SessionManager(cfg=session_cfg, vad=vad, clf=clf, early_detector=early)
 
