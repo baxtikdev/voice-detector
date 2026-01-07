@@ -1,0 +1,49 @@
+version: "3.8"
+
+services:
+  voice-detector:
+    build:
+      context: .
+      dockerfile: Dockerfile.prod
+    image: voice-detector:dev
+    container_name: voice-detector-dev
+    ports:
+      - "8003:8000"
+    volumes:
+      - torch-cache-dev:/opt/torch
+      - ./models:/app/models:ro
+    environment:
+      - ENVIRONMENT=development
+      - TORCH_HOME=/opt/torch
+      - PYTHONUNBUFFERED=1
+      - LOG_LEVEL=DEBUG
+      - VM_CLASSIFIER_MODEL_PATH=/app/models/classifier.onnx
+    restart: always
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+        reservations:
+          memory: 2G
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+    networks:
+      - connecta-network
+
+networks:
+  connecta-network:
+    external: true
+    name: connecta-network
+
+volumes:
+  torch-cache-dev:
+    driver: local

@@ -18,7 +18,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app/ ./app/
 COPY models/ ./models/
 
-RUN python -c "import os; import torch; print('TORCH_HOME =', os.environ.get('TORCH_HOME')); print('Loading Silero VAD model...'); model, utils = torch.hub.load('snakers4/silero-vad', 'silero_vad', trust_repo=True, force_reload=False); print('Silero VAD cached successfully at', os.environ.get('TORCH_HOME'))"
+# Note: Silero VAD model will be downloaded at runtime and cached in TORCH_HOME volume
 
 EXPOSE 8000
 

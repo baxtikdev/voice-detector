@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Dict, Optional
+from typing import Dict, Optional, Union, Protocol, Tuple, Literal
 
 import numpy as np
 from fastapi import WebSocket
@@ -14,6 +14,16 @@ from ..models.session import CallState, SessionManagerConfig
 from .classifier import VoicemailClassifier
 from .early_detector import EarlyDetector
 from .vad import VadEngine
+
+# Type for classifier (both ONNX and Wav2Vec have same interface)
+Label = Literal["human", "voicemail"]
+
+
+class ClassifierProtocol(Protocol):
+    """Protocol for classifier interface."""
+
+    def classify(self, pcm16: np.ndarray, sample_rate_hz: int) -> Tuple[Label, float]:
+        ...
 
 logger = logging.getLogger("vm-detector")
 
@@ -32,7 +42,7 @@ class SessionManager:
         self,
         cfg: SessionManagerConfig,
         vad: VadEngine,
-        clf: VoicemailClassifier,
+        clf: ClassifierProtocol,
         early_detector: Optional[EarlyDetector] = None,
     ) -> None:
         self.cfg = cfg
@@ -305,25 +315,47 @@ class SessionManager:
 
         # Standard classification result
         if should_classify and audio_for_model is not None:
+            import time
+            classify_start = time.time()
+
             # Use VAD pattern for smarter classification
             label, confidence = self._classify_with_vad_pattern(
                 audio_for_model, state.sample_rate_hz, vad_pattern_data
             )
+
+            classify_time_ms = (time.time() - classify_start) * 1000
+            total_elapsed = state.elapsed_seconds()
 
             result = {
                 "callId": state.call_id,
                 "label": label,
                 "confidence": round(confidence, 3),
                 "detection_type": "standard",
+                "classifyTimeMs": round(classify_time_ms, 1),
+                "totalElapsedMs": round(total_elapsed * 1000, 1),
             }
 
-            await ws.send_json(result)
             logger.info(
-                "Result (standard): callId=%s, label=%s, confidence=%.3f",
+                "⏱️ Classification: callId=%s, label=%s, conf=%.3f, classify_time=%.1fms, total_elapsed=%.2fs",
                 state.call_id,
                 label,
                 confidence,
+                classify_time_ms,
+                total_elapsed,
             )
+            try:
+                await ws.send_json(result)
+                logger.info(
+                    "✅ Result sent: callId=%s, label=%s",
+                    state.call_id,
+                    label,
+                )
+            except Exception as e:
+                logger.error(
+                    "❌ Failed to send result: callId=%s, error=%s",
+                    state.call_id,
+                    e,
+                )
 
     def _classify_with_vad_pattern(
         self,
@@ -332,116 +364,21 @@ class SessionManager:
         vad_data: Optional[dict],
     ) -> tuple:
         """
-        Classify using VAD pattern analysis.
-
-        Voicemail characteristics:
-        - Continuous speech with few/no gaps
-        - High consistent VAD probability
-        - Robotic, pre-recorded feel
-
-        Human characteristics:
-        - Natural pauses/gaps in speech
-        - Variable VAD probability
-        - Thinking pauses, hesitations
+        Classify using wav2vec model (VAD pattern faqat logging uchun).
         """
-        if not vad_data or not vad_data["probs"]:
-            # Fallback to classifier
-            return self.clf.classify(audio, sample_rate)
-
-        probs = np.array(vad_data["probs"])
-        silence_gaps = vad_data["silence_gaps"]
-        speech_ratio = vad_data["speech_ratio"]
-
-        # Calculate VAD statistics
-        if len(probs) < 3:
-            return self.clf.classify(audio, sample_rate)
-
-        mean_prob = np.mean(probs)
-        std_prob = np.std(probs)
-        high_prob_ratio = np.sum(probs >= 0.7) / len(probs)
-
-        logger.debug(
-            "VAD pattern: mean=%.2f, std=%.2f, high_ratio=%.2f, gaps=%d, speech_ratio=%.2f",
-            mean_prob, std_prob, high_prob_ratio, silence_gaps, speech_ratio,
-        )
-
-        # Decision logic based on VAD patterns
-        score = 0.0  # Positive = human, negative = voicemail
-
-        # 1. Silence gaps indicate human (thinking, pauses)
-        if silence_gaps >= 2:
-            score += 0.3
-        elif silence_gaps == 1:
-            score += 0.1
-        else:
-            score -= 0.2  # No gaps = likely voicemail
-
-        # 2. VAD probability variation
-        if std_prob > 0.25:
-            score += 0.25  # High variation = human
-        elif std_prob < 0.1:
-            score -= 0.25  # Low variation = voicemail
-
-        # 3. Consistent high probability = voicemail (pre-recorded)
-        if high_prob_ratio > 0.8 and std_prob < 0.15:
-            score -= 0.3
-
-        # 4. Speech ratio
-        if speech_ratio > 0.9:
-            score -= 0.15  # Very high = likely voicemail
-        elif speech_ratio < 0.5:
-            score += 0.1  # Lower = human with pauses
-
-        # Strong voicemail indicators (rule-based)
-        # 1. Continuous speech with no gaps = voicemail
-        if silence_gaps == 0 and speech_ratio > 0.8 and std_prob < 0.15:
-            logger.info("Voicemail detected: continuous speech, no gaps, low VAD variation")
-            return "voicemail", 0.90
-
-        # 2. Very high and consistent VAD = pre-recorded voicemail
-        if high_prob_ratio > 0.85 and std_prob < 0.12:
-            logger.info("Voicemail detected: high consistent VAD (pre-recorded)")
-            return "voicemail", 0.88
-
-        # 3. No speech detected but audio present = likely voicemail intro/silence
-        if speech_ratio < 0.3 and len(probs) > 10:
-            logger.info("Voicemail detected: very low speech ratio")
-            return "voicemail", 0.75
-
-        # Human indicators
-        # 1. Natural pauses indicate human
-        if silence_gaps >= 2:
-            logger.info("Human detected: multiple natural pauses")
-            return "human", 0.85
-
-        # 2. High VAD variation = natural human speech
-        if std_prob > 0.3:
-            logger.info("Human detected: high VAD variation (natural speech)")
-            return "human", 0.82
-
-        # Uncertain - use ONNX model
+        # Doim wav2vec modelni ishlatamiz
         model_label, model_conf = self.clf.classify(audio, sample_rate)
-        logger.info(
-            "Classification: ONNX=%s (%.2f), VAD_score=%.2f, gaps=%d, speech_ratio=%.2f, std=%.2f",
-            model_label, model_conf, score, silence_gaps, speech_ratio, std_prob
-        )
 
-        # Apply score adjustment
-        if score > 0.2:
-            # Lean towards human
-            if model_label == "human":
-                return "human", min(0.90, model_conf + 0.1)
-            else:
-                return "human", 0.65
-        elif score < -0.2:
-            # Lean towards voicemail
-            if model_label == "voicemail":
-                return "voicemail", min(0.90, model_conf + 0.1)
-            else:
-                return "voicemail", 0.65
+        if vad_data and vad_data.get("probs"):
+            probs = np.array(vad_data["probs"])
+            logger.info(
+                "Classification: label=%s, conf=%.2f, vad_probs=%d, gaps=%d, speech_ratio=%.2f",
+                model_label, model_conf, len(probs), vad_data.get("silence_gaps", 0), vad_data.get("speech_ratio", 0)
+            )
         else:
-            # Trust the model
-            return model_label, model_conf
+            logger.info("Classification: label=%s, conf=%.2f", model_label, model_conf)
+
+        return model_label, model_conf
 
     async def close_connection(self, ws: WebSocket) -> None:
         """Clean up all calls for a connection."""

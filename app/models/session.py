@@ -17,7 +17,7 @@ class CallState:
     sample_rate_hz: int
     max_samples: int
     decision_samples: int
-    max_wait_seconds: float = 2.0  # Max time to wait before forcing decision
+    max_wait_seconds: float = 5.0  # Max time to wait before forcing decision
 
     # Pre-allocated ring buffer (int16 PCM)
     _buffer: np.ndarray = field(init=False)
@@ -43,13 +43,21 @@ class CallState:
 
     def should_decide(self) -> bool:
         """Check if we should make a decision now."""
+        # Minimum audio kerak (1 sek = 16000 samples at 16kHz)
+        min_samples = int(1.0 * self.sample_rate_hz)
+
         # Enough speech detected
         if self.speech_samples >= self.decision_samples:
             return True
-        # Timeout reached and we have some audio
-        if self.elapsed_seconds() >= self.max_wait_seconds and self._filled > 0:
+        # Timeout reached - faqat yetarli audio bo'lsa
+        if self.elapsed_seconds() >= self.max_wait_seconds and self._filled >= min_samples:
             return True
         return False
+
+    def has_enough_audio(self) -> bool:
+        """Minimum audio borligini tekshirish."""
+        min_samples = int(1.0 * self.sample_rate_hz)  # 1 sek
+        return self._filled >= min_samples
 
     def __post_init__(self) -> None:
         """Initialize pre-allocated buffer."""
@@ -108,6 +116,6 @@ class SessionManagerConfig:
 
     sample_rate_hz: int = 16000
     frame_ms: int = 20
-    decision_audio_seconds: float = 1.0
-    max_buffer_seconds: float = 2.0
-    max_wait_seconds: float = 2.0  # Max time to wait before forcing decision
+    decision_audio_seconds: float = 1.0  # 1 sek speech yig'ilganda detect
+    max_buffer_seconds: float = 3.0
+    max_wait_seconds: float = 5.0  # Max time to wait before forcing decision

@@ -1,0 +1,222 @@
+================================================================================
+                    WAV2VEC2 VOICEMAIL DETECTOR - RUN COMMANDS
+================================================================================
+
+Model: jakeBland/wav2vec-vm-finetune (98% accuracy)
+Project: voice-detector
+
+================================================================================
+1. ENVIRONMENT SETUP
+================================================================================
+
+# Loyiha papkasiga o'tish
+cd /Users/baxtikdev/Projects/CONNECTA/voice-detector
+
+# Virtual environment yaratish (birinchi marta)
+python3 -m venv venv
+
+# Virtual environment aktivatsiya
+source venv/bin/activate
+
+# Dependencies o'rnatish
+pip install -r requirements.txt
+
+# Wav2vec uchun qo'shimcha paketlar (agar kerak bo'lsa)
+pip install transformers torch torchaudio scipy soundfile
+
+================================================================================
+2. FASTAPI SERVER ISHGA TUSHIRISH
+================================================================================
+
+# Development server (auto-reload)
+cd /Users/baxtikdev/Projects/CONNECTA/voice-detector
+source venv/bin/activate
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+
+# Production server
+uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4
+
+# Debug mode bilan
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000 --log-level debug
+
+================================================================================
+3. WAV2VEC CLASSIFIER TESTLASH
+================================================================================
+
+# Asosiy test (synthetic audio bilan)
+cd /Users/baxtikdev/Projects/CONNECTA/voice-detector
+source venv/bin/activate
+python scripts/test_wav2vec.py
+
+# Audio fayl bilan test
+python scripts/test_wav2vec.py --audio path/to/audio.wav
+
+# Test namunalari
+python scripts/test_wav2vec.py --audio ./dataset/human/sample_001.wav
+python scripts/test_wav2vec.py --audio ./dataset/voicemail/vm_001.wav
+
+================================================================================
+4. DATASET GENERATSIYA
+================================================================================
+
+# Faqat Human samples (2000 ta)
+cd /Users/baxtikdev/Projects/CONNECTA/voice-detector
+source venv/bin/activate
+python scripts/generate_dataset.py \
+    --output-dir ./dataset \
+    --num-human 2000 \
+    --num-voicemail 300 \
+    --skip-voicemail
+
+# To'liq dataset (human + voicemail)
+python scripts/generate_dataset.py \
+    --output-dir ./dataset \
+    --num-human 2000 \
+    --num-voicemail 500
+
+# Kichik test dataset
+python scripts/generate_dataset.py \
+    --output-dir ./dataset \
+    --num-human 100 \
+    --num-voicemail 50
+
+================================================================================
+5. MODEL TRAINING
+================================================================================
+
+# Asosiy training (Auto device)
+cd /Users/baxtikdev/Projects/CONNECTA/voice-detector
+source venv/bin/activate
+python scripts/train_model.py \
+    --data-dir ./dataset \
+    --output ./models/classifier.onnx \
+    --epochs 50 \
+    --batch-size 32 \
+    --lr 0.001
+
+# Apple Silicon (MPS) bilan
+python scripts/train_model.py \
+    --data-dir ./dataset \
+    --output ./models/classifier.onnx \
+    --epochs 50 \
+    --batch-size 32 \
+    --device mps
+
+# CPU bilan (sekinroq)
+python scripts/train_model.py \
+    --data-dir ./dataset \
+    --output ./models/classifier.onnx \
+    --epochs 100 \
+    --batch-size 16 \
+    --device cpu
+
+# CUDA (GPU) bilan
+python scripts/train_model.py \
+    --data-dir ./dataset \
+    --output ./models/classifier.onnx \
+    --epochs 50 \
+    --batch-size 64 \
+    --device cuda
+
+================================================================================
+6. DOCKER COMMANDS
+================================================================================
+
+# Docker image build
+cd /Users/baxtikdev/Projects/CONNECTA/voice-detector
+docker build -t voice-detector .
+
+# Docker container run
+docker run -p 8000:8000 voice-detector
+
+# Docker Compose bilan
+docker-compose up -d
+
+# Docker Compose stop
+docker-compose down
+
+# Loglarni ko'rish
+docker-compose logs -f
+
+================================================================================
+7. PYTHON SHELL'DA CLASSIFIER TEST
+================================================================================
+
+cd /Users/baxtikdev/Projects/CONNECTA/voice-detector
+source venv/bin/activate
+python3
+
+# Python shell ichida:
+>>> from app.services.wav2vec_classifier import Wav2VecClassifier
+>>> import numpy as np
+>>>
+>>> # Classifier yaratish
+>>> classifier = Wav2VecClassifier()
+>>> print(f"Model loaded: {classifier.is_loaded}")
+>>>
+>>> # Test audio yaratish
+>>> test_audio = np.random.randn(32000).astype(np.float32) * 1000
+>>> test_audio = test_audio.astype(np.int16)
+>>>
+>>> # Classify qilish
+>>> label, confidence = classifier.classify(test_audio, 16000)
+>>> print(f"Result: {label} (confidence: {confidence:.2%})")
+>>>
+>>> # Details bilan
+>>> details = classifier.classify_with_details(test_audio, 16000)
+>>> print(details)
+
+================================================================================
+8. API ENDPOINTS TEST (curl bilan)
+================================================================================
+
+# Health check
+curl http://localhost:8000/health
+
+# WebSocket test (wscat o'rnatish kerak)
+npm install -g wscat
+wscat -c ws://localhost:8000/ws/detect
+
+================================================================================
+9. ENVIRONMENT VARIABLES
+================================================================================
+
+# Model nomini o'zgartirish
+export VM_WAV2VEC_MODEL="jakeBland/wav2vec-vm-finetune"
+
+# Custom model ishlatish
+export VM_WAV2VEC_MODEL="your-username/your-model-name"
+
+================================================================================
+10. TRAINING PARAMETERS
+================================================================================
+
+| Parametr     | Default                  | Tavsif                          |
+|--------------|--------------------------|----------------------------------|
+| --data-dir   | required                 | Dataset papkasi                  |
+| --output     | ./models/classifier.onnx | ONNX model saqlash joyi          |
+| --epochs     | 50                       | Training epochlar soni           |
+| --batch-size | 32                       | Batch hajmi                      |
+| --lr         | 0.001                    | Learning rate                    |
+| --device     | auto                     | cpu, cuda, mps, yoki auto        |
+
+================================================================================
+11. OUTPUT FILES
+================================================================================
+
+Training tugagandan keyin:
+- models/classifier.onnx      - ONNX format (production uchun)
+- models/classifier.onnx.data - ONNX weights
+- models/classifier.pt        - PyTorch format (debugging uchun)
+
+================================================================================
+QUICK START (ONE-LINER)
+================================================================================
+
+# Eng tez usul - serverni ishga tushirish:
+cd /Users/baxtikdev/Projects/CONNECTA/voice-detector && source venv/bin/activate && uvicorn app.main:app --reload --port 8000
+
+# Classifier test:
+cd /Users/baxtikdev/Projects/CONNECTA/voice-detector && source venv/bin/activate && python scripts/test_wav2vec.py
+
+================================================================================

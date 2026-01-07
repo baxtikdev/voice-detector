@@ -170,7 +170,7 @@ class VoicemailClassifier:
             self.session = ort.InferenceSession(
                 self.model_path,
                 sess_options,
-                providers=["CPUExecutionProvider"],
+                providers=["CPUExecutionProvider"]
             )
 
             # Get input/output names

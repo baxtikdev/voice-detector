@@ -5,15 +5,18 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: voice-detector
+    container_name: voice-detector-local
     ports:
-      - "8000:8000"
+      - "8001:8000"
     volumes:
-      # Mount torch cache to persist models between container restarts
       - torch-cache:/opt/torch
+      - ./app:/app/app:ro
+      - ./models:/app/models:ro
     environment:
+      - ENVIRONMENT=development
       - TORCH_HOME=/opt/torch
       - PYTHONUNBUFFERED=1
+      - LOG_LEVEL=DEBUG
       - VM_CLASSIFIER_MODEL_PATH=/app/models/classifier.onnx
     restart: unless-stopped
     healthcheck:
@@ -22,6 +25,12 @@ services:
       timeout: 10s
       retries: 3
       start_period: 40s
+    networks:
+      - local-network
+
+networks:
+  local-network:
+    driver: bridge
 
 volumes:
   torch-cache:

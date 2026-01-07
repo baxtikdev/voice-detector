@@ -1,15 +1,29 @@
-fastapi==0.124.4
-uvicorn[standard]==0.34.0
-websockets==15.0.1
-numpy==2.3.5
-torch==2.9.1
-torchaudio==2.9.1
-python-multipart==0.0.20
-packaging==25.0
-onnxruntime==1.23.2
+# Core dependencies
+fastapi>=0.109.0
+uvicorn[standard]>=0.27.0
+websockets>=12.0
+numpy>=1.24.0
+python-multipart>=0.0.6
+packaging>=23.0
 
-edge-tts==7.2.7
-pydub==0.25.1
-datasets==4.4.1
-soundfile==0.13.1
-onnx==1.20.0
+# PyTorch and audio processing
+torch>=2.1.0
+torchaudio>=2.1.0
+
+# Wav2Vec classifier (98% accuracy)
+transformers>=4.36.0
+scipy>=1.11.0
+
+# ONNX (optional - for custom model)
+onnxruntime>=1.16.0
+
+# Audio utilities
+soundfile>=0.12.0
+
+librosa==0.11.0
+
+# Training only (optional)
+# edge-tts>=6.1.0
+# pydub>=0.25.1
+# datasets>=2.14.0
+# onnx>=1.15.0
